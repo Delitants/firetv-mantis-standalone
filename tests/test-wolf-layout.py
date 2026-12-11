@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("wolf_layout", ROOT / "scripts/wolf-layout.py")
 WOLF = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(WOLF)
+DISPLAY = "+ DisplayDevice: Built-in Screen\n   v:[0,0,1920,1080], f:[172,97,3667,2062], s:[172,97,3667,2062]"
 
 
 class WolfLayoutTests(unittest.TestCase):
@@ -62,23 +63,29 @@ class WolfLayoutTests(unittest.TestCase):
         class MenuDevice(WOLF.Device):
             def __init__(self, menu_count=9):
                 super().__init__("fake-adb", "usb-primary")
-                self.width, self.height = 1920, 1080
                 self.screen = "home"
                 self.menu_count = menu_count
                 self.calls = []
                 self.widgets_hidden = False
                 self.apparent_top = None
+                self.home_focused = False
 
             def shell(self, *args):
                 self.calls.append(args)
+                if args == ("dumpsys", "SurfaceFlinger"):
+                    return DISPLAY
                 if args == ("am", "start", "-n", WOLF.HOME):
                     self.screen = "home"
+                    self.home_focused = False
+                elif args == ("input", "keyevent", "20") and self.screen == "home":
+                    self.home_focused = True
                 elif args == ("am", "start", "-n", "com.wolf.firelauncher/.screens.launcher.SettingsActivity"):
                     self.screen = "other-settings"
-                elif args == ("input", "keyevent", "82") and self.screen == "home":
+                elif args == ("input", "keyevent", "82") and self.screen == "home" and self.home_focused:
                     self.screen = "application-menu"
                 elif args[:2] == ("input", "tap") and self.screen == "application-menu":
-                    self.screen = "launcher-settings" if 578 <= int(args[3]) <= 655 else "other-settings"
+                    settings_y = 231 if self.menu_count == 4 else 616
+                    self.screen = "launcher-settings" if int(args[3]) == settings_y else "other-settings"
                 elif args[:2] == ("input", "tap") and self.screen == "launcher-settings":
                     y = int(args[3])
                     self.screen = "sections" if y < 190 else "hidden-list" if 270 <= y <= 350 else "other-settings"
@@ -92,6 +99,8 @@ class WolfLayoutTests(unittest.TestCase):
 
             def frame(self):
                 class Frame:
+                    width, height = 3840, 2160
+
                     def __init__(self, rgb):
                         self.rgb = rgb
                     def pixel(self, x, y):
@@ -111,9 +120,16 @@ class WolfLayoutTests(unittest.TestCase):
                     count = 5
                 else:
                     top = self.apparent_top if self.apparent_top is not None else 215 if self.widgets_hidden else 347
-                    return ET.fromstring(f'<hierarchy><node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/title" text="Any section name" bounds="[93,{top}][1827,{top+49}]"/></hierarchy>')
+                    focused = str(self.home_focused).lower()
+                    return ET.fromstring(f'<hierarchy><node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/title" text="Any section name" bounds="[93,{top}][1827,{top+49}]" focused="{focused}"/></hierarchy>')
                 offset = 470 if self.screen == "widget-dialog" else 130
-                items = ''.join(f'<node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/first_line" text="{("Widgets" if self.screen == "sections" and i == 2 else "Show Section" if self.screen == "widget-dialog" and i == 0 else "Item " + str(i))}" bounds="[1348,{offset+77*i}][1891,{offset+49+77*i}]"/>' for i in range(count))
+                labels = {
+                    "sections": {2: "Widgets"},
+                    "widget-dialog": {0: "Show Section"},
+                }.get(self.screen, {})
+                if self.screen == "application-menu" and count == 4:
+                    labels = {0: "Pick Widget", 1: "Launcher Settings", 2: "Android Settings", 3: "Other Settings"}
+                items = ''.join(f'<node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/first_line" text="{labels.get(i, f"Item {i}")}" bounds="[1348,{offset+77*i}][1891,{offset+49+77*i}]"/>' for i in range(count))
                 checks = ('<node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/check_box" bounds="[1745,476][1781,512]"/>'
                           '<node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/check_box" bounds="[1745,553][1781,589]"/>') if self.screen == "widget-dialog" else ('<node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/check_box" bounds="[1745,476][1781,512]"/>' if self.screen == "hidden-list" else '')
                 xml = '<hierarchy><node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/sidebar_header" bounds="[1308,0][1920,116]"/>' + items + checks + '</hierarchy>'
@@ -122,7 +138,9 @@ class WolfLayoutTests(unittest.TestCase):
         device = MenuDevice()
         device.open_settings()
         self.assertEqual(device.screen, "launcher-settings")
-        self.assertIn(("input", "keyevent", "82"), device.calls)
+        self.assertEqual((device.width, device.height), (1920, 1080))
+        self.assertEqual(device.frame_bounds, (172, 97, 3667, 2062))
+        self.assertEqual(device.calls[2:4], [("input", "keyevent", "20"), ("input", "keyevent", "82")])
         self.assertNotIn(("am", "start", "-n", "com.wolf.firelauncher/.screens.launcher.SettingsActivity"), device.calls)
         self.assertEqual(device.applications_top(), 347)
         device.hide_empty_widgets()
@@ -135,6 +153,10 @@ class WolfLayoutTests(unittest.TestCase):
         device.apparent_top = 215  # The photographed false positive: widgets still enabled.
         device.hide_empty_widgets()
         self.assertTrue(device.widgets_hidden)
+
+        device = MenuDevice(menu_count=4)
+        device.open_widget_options()
+        self.assertEqual(device.screen, "widget-dialog")
 
         device = MenuDevice(menu_count=8)
         with self.assertRaisesRegex(WOLF.LayoutError, "unexpected Wolf Application Menu"):
@@ -165,7 +187,6 @@ class WolfLayoutTests(unittest.TestCase):
         class DialogDevice(WOLF.Device):
             def __init__(self):
                 super().__init__("fake-adb", "usb-primary")
-                self.width, self.height = 1920, 1080
                 self.depth = 4  # Dialog, Sections, Launcher Settings, Application Menu.
                 self.calls = []
 
@@ -173,10 +194,9 @@ class WolfLayoutTests(unittest.TestCase):
                 self.calls.append(args)
                 if args == ("input", "keyevent", "4"):
                     self.depth -= 1
+                if args == ("dumpsys", "SurfaceFlinger"):
+                    return DISPLAY
                 return ""
-
-            def frame(self):
-                return None
 
             def ui(self):
                 dialog = ('<node package="com.wolf.firelauncher" '
@@ -200,18 +220,17 @@ class WolfLayoutTests(unittest.TestCase):
             def __init__(self, rgb):
                 super().__init__("fake-adb", "usb-primary")
                 self.width, self.height = 1920, 1080
-                self.rgb = rgb
+                self.frame_bounds = (172, 97, 3667, 2062)
+                self.screenshot = mock.Mock(width=3840, height=2160)
+                self.screenshot.pixel.return_value = rgb
 
             def frame(self):
-                class Frame:
-                    def __init__(self, rgb):
-                        self.rgb = rgb
-                    def pixel(self, x, y):
-                        return self.rgb
-                return Frame(self.rgb)
+                return self.screenshot
 
         box = (1745, 476, 1781, 512)
-        self.assertEqual(CheckboxDevice((0, 161, 29)).widget_checkbox_state(box), "shown")
+        device = CheckboxDevice((0, 161, 29))
+        self.assertEqual(device.widget_checkbox_state(box), "shown")
+        self.assertEqual(device.screenshot.pixel.call_args_list[0], mock.call(3368, 983))
         self.assertEqual(CheckboxDevice((255, 255, 255)).widget_checkbox_state(box), "hidden")
         with self.assertRaisesRegex(WOLF.LayoutError, "unknown"):
             CheckboxDevice((40, 50, 60)).widget_checkbox_state(box)

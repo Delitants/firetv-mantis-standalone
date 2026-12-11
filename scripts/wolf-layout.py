@@ -16,6 +16,10 @@ import xml.etree.ElementTree as ET
 WOLF_PACKAGE = "com.wolf.firelauncher"
 HOME = WOLF_PACKAGE + "/.screens.launcher.LauncherActivity"
 BOUNDS = re.compile(r"^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$")
+DISPLAY_PROJECTION = re.compile(
+    r"^\s+v:\[0,0,([1-9]\d*),([1-9]\d*)\], f:\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]",
+    re.MULTILINE,
+)
 SIDEBAR_HEADER = WOLF_PACKAGE + ":id/sidebar_header"
 SIDEBAR_ITEM = WOLF_PACKAGE + ":id/first_line"
 SIDEBAR_CHECKBOX = WOLF_PACKAGE + ":id/check_box"
@@ -115,6 +119,7 @@ class Device:
         self.serial = serial
         self.width = None
         self.height = None
+        self.frame_bounds = None
         self.deadline = time.monotonic() + LAYOUT_BUDGET_SECONDS
 
     def command(self, *args, timeout=30):
@@ -141,9 +146,15 @@ class Device:
         return self.command("shell", *args).decode("utf-8", "replace").strip()
 
     def frame(self):
-        frame = RawFrame(self.command("exec-out", "screencap", timeout=35))
-        self.width, self.height = frame.width, frame.height
-        return frame
+        return RawFrame(self.command("exec-out", "screencap", timeout=35))
+
+    def frame_pixel(self, frame, x, y):
+        # Fire OS applies display calibration to the UI before capturing it.
+        left, top, right, bottom = self.frame_bounds
+        return frame.pixel(
+            left + x * (right - left) // self.width,
+            top + y * (bottom - top) // self.height,
+        )
 
     def ui(self):
         for attempt in range(3):
@@ -179,7 +190,15 @@ class Device:
     def open_home(self):
         self.shell("am", "start", "-n", HOME)
         time.sleep(0.8)
-        self.frame()
+        displays = self.shell("dumpsys", "SurfaceFlinger")
+        built_in = displays.partition("+ DisplayDevice: Built-in Screen")[2].split("+ DisplayDevice:", 1)[0]
+        projection = DISPLAY_PROJECTION.search(built_in)
+        if not projection:
+            raise LayoutError("Wolf UI display projection is unavailable")
+        self.width, self.height, left, top, right, bottom = map(int, projection.groups())
+        if right <= left or bottom <= top:
+            raise LayoutError("Wolf UI display projection is invalid")
+        self.frame_bounds = (left, top, right, bottom)
         for _ in range(6):
             root = self.ui()
             if not sidebar_open(root, self.width) and not checkbox_items(root, self.width):
@@ -189,22 +208,31 @@ class Device:
         raise LayoutError("Wolf dialog or Settings sidebar remained open over Home")
 
     def open_settings(self):
-        self.open_home()
+        root = self.open_home()
+        if root.find(f".//node[@package='{WOLF_PACKAGE}'][@focused='true']") is None:
+            self.shell("input", "keyevent", "20")
         self.shell("input", "keyevent", "82")
-        time.sleep(0.4)
-        self.frame()
-        root = self.ui()
-        if not sidebar_open(root, self.width):
+        for _ in range(3):
+            time.sleep(0.4)
+            root = self.ui()
+            if sidebar_open(root, self.width):
+                break
+        else:
             raise LayoutError("Wolf Application Menu did not open")
         items = sidebar_items(root, self.width)
-        if len(items) == 9 and not checkbox_items(root, self.width):
+        settings_rows = [box for label, box in items if label == "Launcher Settings"]
+        if len(items) not in (4, 9) or len(settings_rows) > 1 or checkbox_items(root, self.width):
+            raise LayoutError("unexpected Wolf Application Menu layout")
+        if settings_rows:
+            self.tap(settings_rows[0])
+        elif len(items) == 9:
             # Pinned Wolf 0.1.9: Launcher Settings precedes Android and Other Settings.
             self.tap(items[-3][1])
-        elif len(items) != 4 or checkbox_items(root, self.width):
-            raise LayoutError("unexpected Wolf Application Menu layout")
         for _ in range(3):
             root = self.ui()
-            if sidebar_open(root, self.width) and len(sidebar_items(root, self.width)) == 4 and not checkbox_items(root, self.width):
+            items = sidebar_items(root, self.width)
+            if (sidebar_open(root, self.width) and len(items) == 4 and not checkbox_items(root, self.width)
+                    and all(label != "Launcher Settings" for label, _ in items)):
                 return
             time.sleep(0.4)
         raise LayoutError("Wolf Launcher Settings menu did not open")
@@ -212,7 +240,6 @@ class Device:
     def open_hidden(self):
         self.open_settings()
         self.tap(sidebar_items(self.ui(), self.width)[2][1])
-        self.frame()
         root = self.ui()
         if not sidebar_open(root, self.width) or not checkbox_items(root, self.width):
             raise LayoutError("Wolf Hidden Tiles did not open")
@@ -227,15 +254,15 @@ class Device:
 
     def marker(self, box):
         frame = self.frame()
-        x = frame.width - max(25, frame.width * 47 // 1920)
-        y = (box[1] + box[3]) // 2 - max(7, frame.height * 13 // 1080)
-        return marker_state(frame.pixel(x, y))
+        x = self.width - max(25, self.width * 47 // 1920)
+        y = (box[1] + box[3]) // 2 - max(7, self.height * 13 // 1080)
+        return marker_state(self.frame_pixel(frame, x, y))
 
     def icon_blue(self, box):
         frame = self.frame()
-        x = box[0] - max(25, frame.width * 56 // 1920)
-        y = (box[1] + box[3]) // 2 - max(16, frame.height * 30 // 1080)
-        return blue_download_icon(frame.pixel(x, y))
+        x = box[0] - max(25, self.width * 56 // 1920)
+        y = (box[1] + box[3]) // 2 - max(16, self.height * 30 // 1080)
+        return blue_download_icon(self.frame_pixel(frame, x, y))
 
     def set_hidden(self, box, desired):
         if self.marker(box) == desired:
@@ -347,7 +374,7 @@ class Device:
             x = round(left + (right - left) * x_fraction)
             y = round(top + (bottom - top) * y_fraction)
             try:
-                colors.append(marker_state(frame.pixel(x, y)))
+                colors.append(marker_state(self.frame_pixel(frame, x, y)))
             except LayoutError:
                 continue
         green = colors.count("hidden")
