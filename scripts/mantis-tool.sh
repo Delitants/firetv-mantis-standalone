@@ -939,20 +939,26 @@ normalize_component() {
   esac
 }
 
-settings_current_focus() {
-  read_shell dumpsys window windows || return 1
-  SETTINGS_CURRENT_FOCUS=$(printf '%s\n' "$ACTUAL" | sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \([^} ]*\).*/\1/p' | head -n 1)
-  [ -n "$SETTINGS_CURRENT_FOCUS" ] || {
-    printf '%s\n' 'Settings current focus is missing' >&2
-    return 1
-  }
+wait_for_settings_focus() {
+  settings_focus_target=$(normalize_component "$1")
+  settings_focus_polls=${2:-10}
+  while :; do
+    SETTINGS_CURRENT_FOCUS=
+    read_shell dumpsys window windows || return 1
+    SETTINGS_CURRENT_FOCUS=$(printf '%s\n' "$ACTUAL" | sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \([^} ]*\).*/\1/p' | head -n 1)
+    if [ -n "$SETTINGS_CURRENT_FOCUS" ] && { [ -z "$settings_focus_target" ] ||
+      [ "$(normalize_component "$SETTINGS_CURRENT_FOCUS")" = "$settings_focus_target" ]; }; then
+      return 0
+    fi
+    settings_focus_polls=$((settings_focus_polls - 1))
+    [ "$settings_focus_polls" -gt 0 ] || return 1
+    sleep 1
+  done
 }
 
 settings_focus() {
-  settings_focus_expected=$1
-  settings_current_focus || return 1
-  [ "$(normalize_component "$SETTINGS_CURRENT_FOCUS")" = "$(normalize_component "$settings_focus_expected")" ] || {
-    printf 'Settings intermediate focus expected=%s actual=%s\n' "$settings_focus_expected" "$SETTINGS_CURRENT_FOCUS" >&2
+  wait_for_settings_focus "$1" || {
+    printf 'Settings intermediate focus expected=%s actual=%s\n' "$1" "${SETTINGS_CURRENT_FOCUS:-<none>}" >&2
     return 1
   }
 }
@@ -981,29 +987,11 @@ hud_post_select_component_allowed() {
   '
 }
 
-settings_focus_matches_silent() {
-  silent_focus_expected=$1
-  silent_focus_tries=0
-  while [ "$silent_focus_tries" -lt 3 ]; do
-    if read_shell dumpsys window windows 2>/dev/null; then
-      silent_focus=$(printf '%s\n' "$ACTUAL" | sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \([^} ]*\).*/\1/p' | head -n 1)
-      if [ -n "$silent_focus" ] &&
-        [ "$(normalize_component "$silent_focus")" = "$(normalize_component "$silent_focus_expected")" ]; then
-        SETTINGS_CURRENT_FOCUS=$silent_focus
-        return 0
-      fi
-    fi
-    silent_focus_tries=$((silent_focus_tries + 1))
-    [ "$silent_focus_tries" -ge 3 ] || sleep 1
-  done
-  return 1
-}
-
 prove_stock_settings_hud_once() {
   settings_key 176 >/dev/null 2>&1 || true
-  if ! settings_focus_matches_silent com.amazon.tv.settings.v2/.hud.HudActivity; then
+  if ! wait_for_settings_focus com.amazon.tv.settings.v2/.hud.HudActivity 3; then
     settings_key --longpress 3 >/dev/null 2>&1 || true
-    settings_focus_matches_silent com.amazon.tv.settings.v2/.hud.HudActivity || {
+    wait_for_settings_focus com.amazon.tv.settings.v2/.hud.HudActivity || {
       printf '%s\n' 'HUD entry failed after keyevent 176 and long-press Home' >&2
       settings_cleanup
       return 75
@@ -1024,7 +1012,7 @@ prove_stock_settings_hud_once() {
   }
   for hud_step in 1 2 3 4; do
     settings_key 22 || { settings_cleanup; return 1; }
-    settings_focus_matches_silent com.amazon.tv.settings.v2/.hud.HudActivity || {
+    wait_for_settings_focus com.amazon.tv.settings.v2/.hud.HudActivity 3 || {
       printf '%s\n' 'HUD focus changed during Settings navigation' >&2
       settings_cleanup
       return 75
@@ -1043,7 +1031,11 @@ prove_stock_settings_hud_once() {
     return 75
   }
   settings_key 23 || { settings_cleanup; return 1; }
-  settings_current_focus || { settings_cleanup; return 1; }
+  wait_for_settings_focus '' || {
+    printf '%s\n' 'Settings current focus is missing after HUD selection' >&2
+    settings_cleanup
+    return 75
+  }
   hud_post_select_component_allowed "$SETTINGS_CURRENT_FOCUS" || {
     printf 'HUD Settings selection did not enter a known stock Settings destination: %s\n' "$SETTINGS_CURRENT_FOCUS" >&2
     settings_cleanup
@@ -1178,14 +1170,11 @@ expect_stock_grid_tile() {
 assert_settings_ui() {
   settings_action=$1
   expected_focus=$2
-  tries=0
-  while :; do
-    read_shell dumpsys window windows || { settings_cleanup; return 1; }
-    focus=$(printf '%s\n' "$ACTUAL" | sed -n 's/.*mCurrentFocus=Window{[^ ]* [^ ]* \([^} ]*\).*/\1/p' | head -n 1)
-    [ "$(normalize_component "$focus")" = "$(normalize_component "$expected_focus")" ] && break
-    tries=$((tries + 1)); [ "$tries" -lt 3 ] || { printf 'Settings focus expected=%s actual=%s action=%s\n' "$expected_focus" "$focus" "$settings_action" >&2; settings_cleanup; return 1; }
-    sleep 1
-  done
+  wait_for_settings_focus "$expected_focus" || {
+    printf 'Settings focus expected=%s actual=%s action=%s\n' "$expected_focus" "${SETTINGS_CURRENT_FOCUS:-<none>}" "$settings_action" >&2
+    settings_cleanup
+    return 1
+  }
   read_shell uiautomator dump /sdcard/mantis-ui-smoke.xml || { settings_cleanup; return 1; }
   read_shell cat /sdcard/mantis-ui-smoke.xml || { settings_cleanup; return 1; }
   case "$ACTUAL" in
