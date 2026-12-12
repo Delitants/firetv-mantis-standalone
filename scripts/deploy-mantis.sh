@@ -342,7 +342,12 @@ qa PRE_REBOOT
 
 announce_phase REBOOT
 adb_cmd reboot >/dev/null
-adb_cmd wait-for-device >/dev/null
+if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+  usb_wait_hint='Waiting for USB ADB after reboot. If the Fire TV detached from WSL, reattach its USB device from Windows with usbipd.'
+  printf '%s\n' "$usb_wait_hint"
+  printf '%s\n' "$usb_wait_hint" >&3
+fi
+adb_cmd wait-for-device >/dev/null || fail 'USB ADB did not return after reboot; post-reboot QA did not run'
 boot_complete=no
 boot_deadline=$(( $(date +%s) + 300 ))
 while [ "$(date +%s)" -lt "$boot_deadline" ]; do

@@ -123,6 +123,11 @@ apps, Wi-Fi, Bluetooth, and ADB again. It prints the live log path and
 A Settings check can still take a few minutes, while package changes print
 `APPLY_PROGRESS`. **Keep the private output directory:** restoring protected
 changes requires its root-action journal and another temporary-root session.
+On WSL, the Fire TV can detach from USB during reboot. While the script waits
+at `REBOOT`, use `usbipd list` in Windows to find the current Fire TV bus ID,
+then run `usbipd attach --wsl --busid BUSID`. In WSL, `adb devices -l` should
+show the USB serial again. See [Microsoft's USB setup guide](https://learn.microsoft.com/windows/wsl/connect-usb).
+
 See [recovery](docs/RECOVERY.md) if any check fails. If both ADB connections
 work again, you can rerun the **same deployment command** after a partial run,
 even if its old backup is unavailable. Each run makes a new backup and skips
