@@ -581,7 +581,15 @@ enable [--user USER_ID] PACKAGE_OR_COMPONENT'
           focus='com.example/.Loading'
         fi
       fi
-      value="mCurrentFocus=Window{0 u0 $focus}"
+      if [ -n "${FAKE_SETTINGS_FOCUS_DELAY_DIR:-}" ] && [ -f "$FAKE_SETTINGS_FOCUS_DELAY_DIR/$state" ]; then
+        focus_delay_file=$FAKE_SETTINGS_FOCUS_DELAY_DIR/$state
+        remaining=$(cat "$focus_delay_file")
+        if [ "$remaining" -gt 0 ]; then
+          printf '%s\n' $((remaining - 1)) > "$focus_delay_file"
+          focus=
+        fi
+      fi
+      if [ -n "$focus" ]; then value="mCurrentFocus=Window{0 u0 $focus}"; else value='mCurrentFocus=null'; fi
     else
       [ "${2:-}" = package ] && [ "${3:-}" = com.wolf.firelauncher ] || {
         printf 'unsupported fake dumpsys command: %s\n' "$*" >&2
