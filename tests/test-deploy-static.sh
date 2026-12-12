@@ -124,6 +124,7 @@ contains "$DEPLOY" 'AuroraStore-4.8.4.apk'
 contains "$DEPLOY" '8a1ed9aa09631290da91cb793e0517b0f20dc70239ac94ae6682cd94f91a4bad'
 contains "$DEPLOY" '4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f'
 contains "$DEPLOY" "qa POST_REBOOT"
+contains "$DEPLOY" 'USB ADB did not return after reboot; post-reboot QA did not run'
 contains "$DEPLOY" 'adb_shell am start -a android.intent.action.MAIN -c android.intent.category.HOME'
 contains "$DEPLOY" "printf 'QA_%s=PASS"
 contains "$DEPLOY" 'screencap -p'
