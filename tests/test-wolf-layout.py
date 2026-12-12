@@ -229,25 +229,44 @@ class WolfLayoutTests(unittest.TestCase):
 
         box = (1745, 476, 1781, 512)
         device = CheckboxDevice((0, 161, 29))
-        self.assertEqual(device.widget_checkbox_state(box), "shown")
+        self.assertTrue(device.checkbox_checked(box))
         self.assertEqual(device.screenshot.pixel.call_args_list[0], mock.call(3368, 983))
-        self.assertEqual(CheckboxDevice((255, 255, 255)).widget_checkbox_state(box), "hidden")
+        self.assertFalse(CheckboxDevice((255, 255, 255)).checkbox_checked(box))
         with self.assertRaisesRegex(WOLF.LayoutError, "unknown"):
-            CheckboxDevice((40, 50, 60)).widget_checkbox_state(box)
+            CheckboxDevice((40, 50, 60)).checkbox_checked(box)
+
+    def test_hidden_tile_rows_pair_titles_with_full_checkboxes(self):
+        root = ET.fromstring('''<hierarchy>
+            <node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/title"
+                  text="Wolf Launcher" bounds="[1442,100][1855,149]" />
+            <node package="com.wolf.firelauncher" clickable="true">
+                <node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/first_line"
+                      text="Wolf Launcher" bounds="[1442,819][1855,868]" />
+                <node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/check_box"
+                      bounds="[1855,826][1891,862]" />
+            </node>
+            <node package="com.wolf.firelauncher" clickable="true">
+                <node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/first_line"
+                      text="Prime Video" bounds="[1442,1009][1855,1027]" />
+                <node package="com.wolf.firelauncher" resource-id="com.wolf.firelauncher:id/check_box"
+                      bounds="[1855,1016][1891,1027]" />
+            </node>
+        </hierarchy>''')
+        self.assertEqual(WOLF.hidden_tile_rows(root, ("Wolf Launcher", "Prime Video"), 1920), [
+            ("Wolf Launcher", (1442, 819, 1855, 868), (1855, 826, 1891, 862)),
+        ])
 
     def test_ambiguous_downloads_never_toggles_a_tile(self):
         class AmbiguousDevice(WOLF.Device):
             def __init__(self):
                 super().__init__("fake-adb", "usb-primary")
                 self.toggled = []
-            def open_hidden(self):
-                pass
-            def page_rows(self, *labels):
-                return [("Downloads", (1, 1, 2, 2)), ("Downloads", (3, 3, 4, 4))]
-            def icon_blue(self, box):
-                return False
-            def set_hidden(self, box, desired):
-                self.toggled.append((box, desired))
+            def download_tiles(self):
+                return [((1440, 250, 1760, 300), (1855, 257, 1891, 293), False),
+                        ((1440, 380, 1760, 430), (1855, 387, 1891, 423), False)]
+
+            def set_hidden(self, title, checkbox, hidden):
+                self.toggled.append((title, checkbox, hidden))
 
         device = AmbiguousDevice()
         device.choose_downloads()

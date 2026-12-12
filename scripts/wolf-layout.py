@@ -113,6 +113,28 @@ def checkbox_items(root, width):
     return resource_rows(root, SIDEBAR_CHECKBOX, width)
 
 
+def hidden_tile_rows(root, labels, width):
+    tiles = []
+    for row in root.iter("node"):
+        if row.get("package") != WOLF_PACKAGE or row.get("clickable") != "true":
+            continue
+        titles = [(label, box) for label, box in sidebar_items(row, width) if label in labels]
+        if not titles:
+            continue
+        checks = checkbox_items(row, width)
+        if len(titles) != 1 or len(checks) > 1:
+            raise LayoutError(f"Wolf Hidden Tiles row is ambiguous: {titles}")
+        if not checks:
+            continue
+        _, checkbox = checks[0]
+        left, top, right, bottom = checkbox
+        # A scrolling row can expose the title before the square checkbox is fully visible.
+        if right - left == bottom - top:
+            label, title_box = titles[0]
+            tiles.append((label, title_box, checkbox))
+    return tiles
+
+
 class Device:
     def __init__(self, adb, serial):
         self.adb = adb
@@ -249,33 +271,24 @@ class Device:
                        str(self.width * 4 // 5), str(self.height * 4 // 5), "180")
         time.sleep(0.3)
 
-    def page_rows(self, *labels):
-        return rows(self.ui(), labels, self.width)
-
-    def marker(self, box):
-        frame = self.frame()
-        x = self.width - max(25, self.width * 47 // 1920)
-        y = (box[1] + box[3]) // 2 - max(7, self.height * 13 // 1080)
-        return marker_state(self.frame_pixel(frame, x, y))
-
     def icon_blue(self, box):
         frame = self.frame()
         x = box[0] - max(25, self.width * 56 // 1920)
         y = (box[1] + box[3]) // 2 - max(16, self.height * 30 // 1080)
         return blue_download_icon(self.frame_pixel(frame, x, y))
 
-    def set_hidden(self, box, desired):
-        if self.marker(box) == desired:
+    def set_hidden(self, title_box, checkbox, hidden):
+        if self.checkbox_checked(checkbox) == hidden:
             return
-        self.tap(box)
-        if self.marker(box) != desired:
+        self.tap(title_box)
+        if self.checkbox_checked(checkbox) != hidden:
             raise LayoutError("Wolf tile visibility did not change as requested")
 
     def scan_pages(self, labels):
         seen = set()
         for _ in range(10):
             root = self.ui()
-            page = rows(root, labels, self.width)
+            page = hidden_tile_rows(root, labels, self.width)
             signature = tuple((n.get("text"), n.get("bounds")) for n in root.iter("node")
                               if n.get("package") == WOLF_PACKAGE and n.get("text")
                               and BOUNDS.fullmatch(n.get("bounds", ""))
@@ -293,8 +306,8 @@ class Device:
         found = 0
         for page in self.scan_pages(labels):
             found = max(found, len(page))
-            for _, box in page:
-                self.set_hidden(box, "hidden")
+            for _, title_box, checkbox in page:
+                self.set_hidden(title_box, checkbox, hidden=True)
         print(f"WOLF_HIDDEN_{labels[0].upper().replace(' ', '_')}={found}")
         return found
 
@@ -303,38 +316,38 @@ class Device:
         found = 0
         for page in self.scan_pages(labels):
             found = max(found, len(page))
-            for _, box in page:
-                if self.marker(box) != "hidden":
+            for _, _, checkbox in page:
+                if not self.checkbox_checked(checkbox):
                     raise LayoutError(f"visible Wolf tile remained: {labels[0]}")
         if required and not found:
             raise LayoutError(f"Wolf tile missing from visibility list: {labels[0]}")
 
-    def choose_downloads(self):
+    def download_tiles(self):
         self.open_hidden()
-        found = [(box, self.icon_blue(box)) for _, box in self.page_rows("Downloads")]
+        tiles = hidden_tile_rows(self.ui(), ("Downloads",), self.width)
+        return [(title_box, checkbox, self.icon_blue(title_box)) for _, title_box, checkbox in tiles]
+
+    def choose_downloads(self):
+        found = self.download_tiles()
         if len(found) < 2:
             print(f"WOLF_DOWNLOAD_TILES={len(found)} skipped=no-duplicate")
             return
-        if len(found) != 2 or sum(is_blue for _, is_blue in found) != 1:
+        if len(found) != 2 or sum(is_blue for _, _, is_blue in found) != 1:
             print(f"WOLF_DOWNLOAD_TILES={len(found)} skipped=ambiguous-icons", file=sys.stderr)
             return
-        blue_box = next(box for box, is_blue in found if is_blue)
-        other_box = next(box for box, is_blue in found if not is_blue)
-        self.set_hidden(other_box, "visible")
-        self.set_hidden(blue_box, "hidden")
+        for title_box, checkbox, is_blue in sorted(found, key=lambda tile: tile[2]):
+            self.set_hidden(title_box, checkbox, hidden=is_blue)
         print("WOLF_DOWNLOAD_TILES=2 retained=non-blue")
 
     def verify_downloads(self):
-        self.open_hidden()
-        found = [(box, self.icon_blue(box)) for _, box in self.page_rows("Downloads")]
+        found = self.download_tiles()
         if len(found) < 2:
             return
-        if len(found) != 2 or sum(is_blue for _, is_blue in found) != 1:
+        if len(found) != 2 or sum(is_blue for _, _, is_blue in found) != 1:
             print(f"WOLF_DOWNLOAD_TILES={len(found)} verify=ambiguous-icons", file=sys.stderr)
             return
-        for box, is_blue in found:
-            desired = "hidden" if is_blue else "visible"
-            if self.marker(box) != desired:
+        for _, checkbox, is_blue in found:
+            if self.checkbox_checked(checkbox) != is_blue:
                 raise LayoutError("Downloads tile visibility did not persist")
 
     def applications_top(self):
@@ -364,7 +377,7 @@ class Device:
             raise LayoutError("Wolf Widgets visibility control was not identifiable")
         return options[0][1], show_checks[0]
 
-    def widget_checkbox_state(self, box):
+    def checkbox_checked(self, box):
         frame = self.frame()
         left, top, right, bottom = box
         colors = []
@@ -380,28 +393,28 @@ class Device:
         green = colors.count("hidden")
         white = colors.count("visible")
         if green >= 3:
-            return "shown"
+            return True
         if green == 0 and white >= 3:
-            return "hidden"
-        raise LayoutError("Wolf Widgets checkbox has unknown visual state")
+            return False
+        raise LayoutError(f"Wolf checkbox has unknown visual state at {box}")
 
     def verify_widgets_hidden(self):
         _, checkbox = self.open_widget_options()
-        state = self.widget_checkbox_state(checkbox)
+        shown = self.checkbox_checked(checkbox)
         self.shell("input", "keyevent", "4")
         self.open_home()
-        if state != "hidden":
+        if shown:
             raise LayoutError("Wolf Widgets section remains shown")
 
     def hide_empty_widgets(self):
         row, checkbox = self.open_widget_options()
-        state = self.widget_checkbox_state(checkbox)
-        if state == "shown":
+        shown = self.checkbox_checked(checkbox)
+        if shown:
             self.tap(row)
         # Wolf applies section changes when the dialog closes with Back.
         self.shell("input", "keyevent", "4")
         self.verify_widgets_hidden()
-        print(f"WOLF_WIDGET_GAP=PASS {'hidden-empty-section' if state == 'shown' else 'already-hidden'}")
+        print(f"WOLF_WIDGET_GAP=PASS {'hidden-empty-section' if shown else 'already-hidden'}")
 
 
 def main():
